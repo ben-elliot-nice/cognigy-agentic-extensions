@@ -1,4 +1,5 @@
 import axios from "axios";
+import { DEFAULT_TIMEOUT_MS } from "./cxoneErrors";
 
 const BASE_URL = "https://cxone.niceincontact.com";
 
@@ -34,12 +35,14 @@ function isTokenExpired(decoded: any): boolean {
  * @param cache     Existing cache object (mutated in place)
  * @param creds     Connection credentials — required only when a new token is needed
  * @param log       Logging function
+ * @param timeoutMs Timeout applied to every HTTP request, in milliseconds
  * @returns         The updated cache (same reference)
  */
 export async function ensureCxoneAuth(
 	cache: ICxoneAuthCache,
 	creds: ICxoneCredentials | null,
-	log: (msg: string) => void
+	log: (msg: string) => void,
+	timeoutMs: number = DEFAULT_TIMEOUT_MS
 ): Promise<ICxoneAuthCache> {
 
 	// Step 1: Validate cached token
@@ -68,7 +71,7 @@ export async function ensureCxoneAuth(
 		// Step 2: OpenID discovery (skip if cached)
 		if (!cache.tokenEndpoint) {
 			log("fetching OpenID configuration");
-			const openidResponse = await axios.get(`${BASE_URL}/.well-known/openid-configuration`);
+			const openidResponse = await axios.get(`${BASE_URL}/.well-known/openid-configuration`, { timeout: timeoutMs });
 
 			if (!openidResponse.data?.token_endpoint) {
 				throw new Error("CXone: token_endpoint missing from OpenID configuration");
@@ -88,6 +91,7 @@ export async function ensureCxoneAuth(
 		body.append("password", creds.cxonePassword);
 
 		const tokenResponse = await axios.post(cache.tokenEndpoint!, body.toString(), {
+			timeout: timeoutMs,
 			headers: {
 				Authorization: `Basic ${basicAuth}`,
 				"Content-Type": "application/x-www-form-urlencoded"
@@ -114,7 +118,8 @@ export async function ensureCxoneAuth(
 		}
 		log("fetching API base URL from discovery service");
 		const discoveryResponse = await axios.get(
-			`${BASE_URL}/.well-known/cxone-configuration?tenantId=${cache.tenantId}`
+			`${BASE_URL}/.well-known/cxone-configuration?tenantId=${cache.tenantId}`,
+			{ timeout: timeoutMs }
 		);
 
 		if (!discoveryResponse.data?.api_endpoint) {

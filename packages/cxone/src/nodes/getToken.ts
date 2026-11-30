@@ -1,5 +1,6 @@
 import { ensureCxoneAuth, ICxoneAuthCache } from "../lib/cxoneAuth";
 import { createNodeDescriptor, INodeFunctionBaseParams } from "@cognigy/extension-tools";
+import { DEFAULT_TIMEOUT_MS, resolveTimeout, toFailure } from "../lib/cxoneErrors";
 
 export interface IGetTokenParams extends INodeFunctionBaseParams {
 	config: {
@@ -11,6 +12,7 @@ export interface IGetTokenParams extends INodeFunctionBaseParams {
 		};
 		storageType: "context" | "input";
 		storageKey: string;
+		timeoutMs?: number;
 	};
 }
 
@@ -48,7 +50,14 @@ export const getToken = createNodeDescriptor({
 			type: "cognigyText",
 			defaultValue: "cxoneToken",
 			params: { required: true },
-			description: "Key under which the auth cache object is stored. Contains: token, tenantId, apiBaseUrl, tokenEndpoint."
+			description: "Key under which the auth cache object is stored. Contains: token, tenantId, apiBaseUrl, tokenEndpoint. If the Error branch is used and authentication fails, it contains { ok: false, status, message } instead."
+		},
+		{
+			key: "timeoutMs",
+			label: "Request Timeout (ms)",
+			type: "number",
+			defaultValue: DEFAULT_TIMEOUT_MS,
+			description: "Maximum time to wait for each CXone HTTP request. A timeout is treated as a failure."
 		}
 	],
 	sections: [
@@ -63,30 +72,80 @@ export const getToken = createNodeDescriptor({
 			label: "Storage",
 			defaultCollapsed: false,
 			fields: ["storageType", "storageKey"]
+		},
+		{
+			key: "advanced",
+			label: "Advanced",
+			defaultCollapsed: true,
+			fields: ["timeoutMs"]
 		}
 	],
 	form: [
 		{ type: "section", key: "auth" },
-		{ type: "section", key: "storage" }
+		{ type: "section", key: "storage" },
+		{ type: "section", key: "advanced" }
 	],
 	preview: {
 		type: "text",
 		key: "storageKey"
 	},
-	function: async ({ cognigy, config: rawConfig }: INodeFunctionBaseParams) => {
+	dependencies: {
+		children: ["getTokenError"]
+	},
+	function: async ({ cognigy, config: rawConfig, childConfigs }: INodeFunctionBaseParams) => {
 		const { api, context, input } = cognigy;
-		const { authConnection, storageType, storageKey } = rawConfig as IGetTokenParams["config"];
+		const { authConnection, storageType, storageKey, timeoutMs: rawTimeout } = rawConfig as IGetTokenParams["config"];
+		const timeoutMs = resolveTimeout(rawTimeout);
 
 		const store = storageType === "context" ? context : input;
 		const cache: ICxoneAuthCache = (store[storageKey] as ICxoneAuthCache) || {};
 
-		await ensureCxoneAuth(cache, authConnection, (msg) => api.log("info", `CXone: ${msg}`));
+		const save = (value: unknown) => {
+			if (storageType === "context") {
+				context[storageKey] = value;
+			} else {
+				// @ts-ignore
+				api.addToInput(storageKey, value);
+			}
+		};
 
-		if (storageType === "context") {
-			context[storageKey] = cache;
-		} else {
-			// @ts-ignore
-			api.addToInput(storageKey, cache);
+		try {
+			await ensureCxoneAuth(cache, authConnection, (msg) => api.log("info", `CXone: ${msg}`), timeoutMs);
+			save(cache);
+		} catch (err: any) {
+			// Nodes created before the Error branch existed have no Error child: keep the old behaviour.
+			const errorChild = (childConfigs || []).find((child) => child.type === "getTokenError");
+			if (!errorChild) throw err;
+
+			const failure = toFailure(err, timeoutMs);
+			api.log("error", `CXone: Get Token failed — status ${failure.status === null ? "N/A" : failure.status}, ${failure.message}`);
+			save(failure);
+			api.setNextNode(errorChild.id);
+		}
+	}
+});
+
+export const getTokenError = createNodeDescriptor({
+	type: "getTokenError",
+	parentType: "getToken",
+	defaultLabel: "Error",
+
+	appearance: {
+		color: "#e74c3c",
+		textColor: "white",
+		variant: "mini"
+	},
+
+	constraints: {
+		editable: false,
+		deletable: true,
+		collapsable: true,
+		creatable: true,
+		movable: false,
+		placement: {
+			predecessor: {
+				whitelist: []
+			}
 		}
 	}
 });
