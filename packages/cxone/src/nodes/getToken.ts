@@ -50,7 +50,7 @@ export const getToken = createNodeDescriptor({
 			type: "cognigyText",
 			defaultValue: "cxoneToken",
 			params: { required: true },
-			description: "Key under which the auth cache object is stored. Contains: token, tenantId, apiBaseUrl, tokenEndpoint. If the Error branch is used and authentication fails, it contains { ok: false, status, message } instead."
+			description: "Key for the auth cache: token, tenantId, apiBaseUrl, tokenEndpoint. With an Error branch, a failure stores ok false, status and message here."
 		},
 		{
 			key: "timeoutMs",

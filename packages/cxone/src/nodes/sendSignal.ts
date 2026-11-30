@@ -139,7 +139,7 @@ export const sendSignal = createNodeDescriptor({
 			type: "cognigyText",
 			defaultValue: "signalResponse",
 			params: { required: true },
-			description: "If the Error branch is used and the signal fails, this holds { ok: false, status, message } instead of the response."
+			description: "With an Error branch, a failed signal stores ok false, status and message here instead of the response."
 		},
 		// --- Advanced ---
 		{
