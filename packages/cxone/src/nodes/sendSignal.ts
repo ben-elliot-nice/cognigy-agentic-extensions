@@ -194,7 +194,7 @@ export const sendSignal = createNodeDescriptor({
 		key: "contactId"
 	},
 	dependencies: {
-		children: ["sendSignalError"]
+		children: ["sendSignalSuccess", "sendSignalError"]
 	},
 	function: async ({ cognigy, config: rawConfig, childConfigs }: INodeFunctionBaseParams) => {
 		const { api, context, input } = cognigy;
@@ -265,6 +265,36 @@ export const sendSignal = createNodeDescriptor({
 			api.log("error", `CXone Send Signal: failed — status ${failure.status === null ? "N/A" : failure.status}, ${failure.message}`);
 			save(failure);
 			api.setNextNode(errorChild.id);
+			return;
+		}
+
+		// Nodes with a Success child always route to it. Older nodes (no Success child) just continue after the node.
+		const successChild = (childConfigs || []).find((child) => child.type === "sendSignalSuccess");
+		if (successChild) api.setNextNode(successChild.id);
+	}
+});
+
+export const sendSignalSuccess = createNodeDescriptor({
+	type: "sendSignalSuccess",
+	parentType: "sendSignal",
+	defaultLabel: "Success",
+
+	appearance: {
+		color: "#27ae60",
+		textColor: "white",
+		variant: "mini"
+	},
+
+	constraints: {
+		editable: false,
+		deletable: true,
+		collapsable: true,
+		creatable: true,
+		movable: false,
+		placement: {
+			predecessor: {
+				whitelist: []
+			}
 		}
 	}
 });

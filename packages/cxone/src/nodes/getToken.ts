@@ -50,7 +50,7 @@ export const getToken = createNodeDescriptor({
 			type: "cognigyText",
 			defaultValue: "cxoneToken",
 			params: { required: true },
-			description: "Key for the auth cache: token, tenantId, apiBaseUrl, tokenEndpoint. With an Error branch, a failure stores ok false, status and message here."
+			description: "Key for the auth cache: token, tenantId, apiBaseUrl, tokenEndpoint. On failure, with an Error branch, ok false, status and message are stored here."
 		},
 		{
 			key: "timeoutMs",
@@ -90,7 +90,7 @@ export const getToken = createNodeDescriptor({
 		key: "storageKey"
 	},
 	dependencies: {
-		children: ["getTokenError"]
+		children: ["getTokenSuccess", "getTokenError"]
 	},
 	function: async ({ cognigy, config: rawConfig, childConfigs }: INodeFunctionBaseParams) => {
 		const { api, context, input } = cognigy;
@@ -121,6 +121,36 @@ export const getToken = createNodeDescriptor({
 			api.log("error", `CXone: Get Token failed — status ${failure.status === null ? "N/A" : failure.status}, ${failure.message}`);
 			save(failure);
 			api.setNextNode(errorChild.id);
+			return;
+		}
+
+		// Nodes with a Success child always route to it. Older nodes (no Success child) just continue after the node.
+		const successChild = (childConfigs || []).find((child) => child.type === "getTokenSuccess");
+		if (successChild) api.setNextNode(successChild.id);
+	}
+});
+
+export const getTokenSuccess = createNodeDescriptor({
+	type: "getTokenSuccess",
+	parentType: "getToken",
+	defaultLabel: "Success",
+
+	appearance: {
+		color: "#27ae60",
+		textColor: "white",
+		variant: "mini"
+	},
+
+	constraints: {
+		editable: false,
+		deletable: true,
+		collapsable: true,
+		creatable: true,
+		movable: false,
+		placement: {
+			predecessor: {
+				whitelist: []
+			}
 		}
 	}
 });

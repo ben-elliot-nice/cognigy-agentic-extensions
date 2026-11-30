@@ -46,12 +46,14 @@ const goodCache = () => ({ token: futureJwt(), apiBaseUrl: "https://api.example"
 
 beforeEach(() => { handlers = { get: null, post: null }; });
 
-test("module registers both Error children", () => {
+test("module registers Success and Error children", () => {
 	const types = extension.nodes.map((n) => n.type);
 	assert.ok(types.includes("getTokenError"));
 	assert.ok(types.includes("sendSignalError"));
-	assert.deepEqual(getToken.dependencies.children, ["getTokenError"]);
-	assert.deepEqual(sendSignal.dependencies.children, ["sendSignalError"]);
+	assert.ok(types.includes("getTokenSuccess"));
+	assert.ok(types.includes("sendSignalSuccess"));
+	assert.deepEqual(getToken.dependencies.children, ["getTokenSuccess", "getTokenError"]);
+	assert.deepEqual(sendSignal.dependencies.children, ["sendSignalSuccess", "sendSignalError"]);
 });
 
 test("getToken success: unchanged cache shape, no branch taken, timeout passed to every request", async () => {
@@ -136,3 +138,74 @@ test("sendSignal timeout becomes failure", async () => {
 	await run(sendSignal, c, { ...sigCfg, storageType: "input" }, sigErrChild);
 	assert.deepEqual(c.input.signalResponse, { ok: false, status: null, message: "CXone request timed out after 8000ms" });
 });
+
+// ---- Compatibility matrix: three kinds of node already or newly in flows ----
+// (a) no children (1.0.x), (b) Error child only (1.1.0/1.1.1), (c) Success and Error children (1.1.2+)
+
+const getTokenBoth = [{ id: "ok-1", type: "getTokenSuccess", config: {} }, ...errChild];
+const sendSignalBoth = [{ id: "ok-2", type: "sendSignalSuccess", config: {} }, ...sigErrChild];
+
+const okGetToken = () => {
+	handlers.get = async (url) => ({ data: url.includes("openid") ? { token_endpoint: "https://tok" } : { api_endpoint: "https://api.example" } });
+	handlers.post = async () => ({ data: { access_token: futureJwt() } });
+};
+const badGetToken = () => { handlers.get = async () => { const e = new Error("Request failed with status code 503"); e.response = { status: 503 }; throw e; }; };
+const okSignal = () => { handlers.post = async () => ({ data: { sent: true } }); };
+const badSignal = () => { handlers.post = async () => { const e = new Error("Request failed with status code 503"); e.response = { status: 503 }; throw e; }; };
+
+const kinds = [
+	{ name: "getToken", node: getToken, cfg: tokenCfg, key: "cxoneToken", ctx: () => ({}), ok: okGetToken, bad: badGetToken, both: getTokenBoth, errOnly: errChild, errId: "err-1", okId: "ok-1" },
+	{ name: "sendSignal", node: sendSignal, cfg: sigCfg, key: "signalResponse", ctx: () => ({ cxoneToken: goodCache() }), ok: okSignal, bad: badSignal, both: sendSignalBoth, errOnly: sigErrChild, errId: "err-2", okId: "ok-2" }
+];
+const failure503 = { ok: false, status: 503, message: "Request failed with status code 503" };
+
+for (const k of kinds) {
+	test(`${k.name} (c) both children: success routes to Success only, stored shape unchanged`, async () => {
+		k.ok();
+		const c = makeCognigy(k.ctx());
+		await run(k.node, c, k.cfg, k.both);
+		assert.deepEqual(c.calls.next, [k.okId]);
+		assert.equal(c.context[k.key].ok, undefined);
+	});
+
+	test(`${k.name} (c) both children: failure routes to Error only, failure shape stored`, async () => {
+		k.bad();
+		const c = makeCognigy(k.ctx());
+		await run(k.node, c, k.cfg, k.both);
+		assert.deepEqual(c.calls.next, [k.errId]);
+		assert.deepEqual(c.context[k.key], failure503);
+	});
+
+	test(`${k.name} (b) Error child only: success does not call setNextNode, failure routes to Error`, async () => {
+		k.ok();
+		const c1 = makeCognigy(k.ctx());
+		await run(k.node, c1, k.cfg, k.errOnly);
+		assert.deepEqual(c1.calls.next, []);
+		k.bad();
+		const c2 = makeCognigy(k.ctx());
+		await run(k.node, c2, k.cfg, k.errOnly);
+		assert.deepEqual(c2.calls.next, [k.errId]);
+		assert.deepEqual(c2.context[k.key], failure503);
+	});
+
+	test(`${k.name} (a) no children: success does not call setNextNode, failure rethrows`, async () => {
+		k.ok();
+		const c1 = makeCognigy(k.ctx());
+		await run(k.node, c1, k.cfg, []);
+		assert.deepEqual(c1.calls.next, []);
+		k.bad();
+		const c2 = makeCognigy(k.ctx());
+		await assert.rejects(() => run(k.node, c2, k.cfg, []), /503/);
+		assert.deepEqual(c2.calls.next, []);
+	});
+
+	test(`${k.name} Success child only: success routes to Success, failure rethrows`, async () => {
+		const only = k.both.filter((x) => x.type.endsWith("Success"));
+		k.ok();
+		const c1 = makeCognigy(k.ctx());
+		await run(k.node, c1, k.cfg, only);
+		assert.deepEqual(c1.calls.next, [k.okId]);
+		k.bad();
+		await assert.rejects(() => run(k.node, makeCognigy(k.ctx()), k.cfg, only), /503/);
+	});
+}
