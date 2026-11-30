@@ -46,11 +46,13 @@ Connects to the NICE CXone platform using OAuth client credentials. Authenticati
 
 | Node | What it does |
 |---|---|
-| Get Token | Authenticate with CXone using client credentials; writes token + API base URL + tenant ID to a configurable cache key |
+| Get Token | Authenticate with CXone using client credentials; writes token + API base URL + tenant ID to a configurable cache key. Optional **Error** branch; 8000 ms request timeout (configurable) |
 | Get Chunks | Query the CXone Knowledge Hub retrieval service; returns raw API response and/or a clean `{ title, content, relevance_percent }` array |
-| Send Signal | Send a CXone Signal API call to an active interaction, with up to 9 optional parameters (p1–p9) |
+| Send Signal | Send a CXone Signal API call to an active interaction, with up to 9 optional parameters (p1–p9). Optional **Error** branch; 8000 ms request timeout (configurable) |
 | Start Script | Launch a CXone Studio script by skill ID and script path, with optional pipe-delimited parameters |
 | CXone Rich (Raw) | Output a raw CXone-format rich message |
+
+**Error branch (Get Token, Send Signal).** New nodes get an `Error` child. If the call fails (HTTP error, timeout, missing token), the node stores `{ ok: false, status, message }` under its storage key (`status` is `null` for timeouts and non-HTTP failures), logs the error and continues down the `Error` branch. Nodes placed before this child existed have no `Error` branch and still throw, which aborts the turn. Re-add the node to get the `Error` branch. On success the stored value is unchanged.
 
 ---
 

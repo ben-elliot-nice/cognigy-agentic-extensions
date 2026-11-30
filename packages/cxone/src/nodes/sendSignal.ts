@@ -1,6 +1,7 @@
 import { createNodeDescriptor, INodeFunctionBaseParams } from "@cognigy/extension-tools";
 import axios from "axios";
 import { ICxoneAuthCache } from "../lib/cxoneAuth";
+import { DEFAULT_TIMEOUT_MS, resolveTimeout, toFailure } from "../lib/cxoneErrors";
 
 const SIGNAL_PATH = "/incontactapi/services/v33.0/interactions";
 
@@ -23,6 +24,8 @@ export interface ISendSignalParams extends INodeFunctionBaseParams {
 		// Output
 		storageType: "context" | "input";
 		storageKey: string;
+		// Advanced
+		timeoutMs?: number;
 	};
 }
 
@@ -135,7 +138,16 @@ export const sendSignal = createNodeDescriptor({
 			label: "Storage Key",
 			type: "cognigyText",
 			defaultValue: "signalResponse",
-			params: { required: true }
+			params: { required: true },
+			description: "If the Error branch is used and the signal fails, this holds { ok: false, status, message } instead of the response."
+		},
+		// --- Advanced ---
+		{
+			key: "timeoutMs",
+			label: "Request Timeout (ms)",
+			type: "number",
+			defaultValue: DEFAULT_TIMEOUT_MS,
+			description: "Maximum time to wait for the CXone signal request. A timeout is treated as a failure."
 		}
 	],
 	sections: [
@@ -162,19 +174,29 @@ export const sendSignal = createNodeDescriptor({
 			label: "Output",
 			defaultCollapsed: false,
 			fields: ["storageType", "storageKey"]
+		},
+		{
+			key: "advancedSection",
+			label: "Advanced",
+			defaultCollapsed: true,
+			fields: ["timeoutMs"]
 		}
 	],
 	form: [
 		{ type: "section", key: "authSection" },
 		{ type: "section", key: "signalSection" },
 		{ type: "section", key: "parametersSection" },
-		{ type: "section", key: "outputSection" }
+		{ type: "section", key: "outputSection" },
+		{ type: "section", key: "advancedSection" }
 	],
 	preview: {
 		type: "text",
 		key: "contactId"
 	},
-	function: async ({ cognigy, config: rawConfig }: INodeFunctionBaseParams) => {
+	dependencies: {
+		children: ["sendSignalError"]
+	},
+	function: async ({ cognigy, config: rawConfig, childConfigs }: INodeFunctionBaseParams) => {
 		const { api, context, input } = cognigy;
 		const {
 			cacheStorageType,
@@ -182,48 +204,92 @@ export const sendSignal = createNodeDescriptor({
 			contactId,
 			p1, p2, p3, p4, p5, p6, p7, p8, p9,
 			storageType,
-			storageKey
+			storageKey,
+			timeoutMs: rawTimeout
 		} = rawConfig as ISendSignalParams["config"];
 
 		const log = (msg: string) => api.log("info", `CXone Send Signal: ${msg}`);
 
-		// Read auth cache written by Get Token node
-		const cacheStore = cacheStorageType === "context" ? context : input;
-		const cache: ICxoneAuthCache = (cacheStore[cacheKey] as ICxoneAuthCache) || {};
+		const timeoutMs = resolveTimeout(rawTimeout);
 
-		if (!cache.token) {
-			throw new Error("CXone Send Signal: no auth token in cache — run Get Token node first");
-		}
-		if (!cache.apiBaseUrl) {
-			throw new Error("CXone Send Signal: apiBaseUrl missing from auth cache");
-		}
-
-		// Build signal URL with optional query parameters
-		const baseUrl = `${cache.apiBaseUrl}${SIGNAL_PATH}/${contactId}/signal`;
-		const paramValues = [p1, p2, p3, p4, p5, p6, p7, p8, p9];
-		const queryParts = paramValues
-			.map((v, i) => (v && v.trim() !== "" ? `p${i + 1}=${encodeURIComponent(v)}` : null))
-			.filter(Boolean);
-
-		const url = queryParts.length > 0 ? `${baseUrl}?${queryParts.join("&")}` : baseUrl;
-
-		log(`signalling contact ${contactId}`);
-
-		const response = await axios.post(url, {}, {
-			headers: {
-				Authorization: `Bearer ${cache.token}`,
-				Accept: "application/json"
+		const save = (value: unknown) => {
+			if (storageType === "context") {
+				context[storageKey] = value;
+			} else {
+				// @ts-ignore
+				api.addToInput(storageKey, value);
 			}
-		});
+		};
 
-		const result = response.data || {};
-		log("signal sent");
+		try {
+			// Read auth cache written by Get Token node
+			const cacheStore = cacheStorageType === "context" ? context : input;
+			const cache: ICxoneAuthCache = (cacheStore[cacheKey] as ICxoneAuthCache) || {};
 
-		if (storageType === "context") {
-			context[storageKey] = result;
-		} else {
-			// @ts-ignore
-			api.addToInput(storageKey, result);
+			if (!cache.token) {
+				throw new Error("CXone Send Signal: no auth token in cache — run Get Token node first");
+			}
+			if (!cache.apiBaseUrl) {
+				throw new Error("CXone Send Signal: apiBaseUrl missing from auth cache");
+			}
+
+			// Build signal URL with optional query parameters
+			const baseUrl = `${cache.apiBaseUrl}${SIGNAL_PATH}/${contactId}/signal`;
+			const paramValues = [p1, p2, p3, p4, p5, p6, p7, p8, p9];
+			const queryParts = paramValues
+				.map((v, i) => (v && v.trim() !== "" ? `p${i + 1}=${encodeURIComponent(v)}` : null))
+				.filter(Boolean);
+
+			const url = queryParts.length > 0 ? `${baseUrl}?${queryParts.join("&")}` : baseUrl;
+
+			log(`signalling contact ${contactId}`);
+
+			const response = await axios.post(url, {}, {
+				timeout: timeoutMs,
+				headers: {
+					Authorization: `Bearer ${cache.token}`,
+					Accept: "application/json"
+				}
+			});
+
+			const result = response.data || {};
+			log("signal sent");
+
+			save(result);
+		} catch (err: any) {
+			// Nodes created before the Error branch existed have no Error child: keep the old behaviour.
+			const errorChild = (childConfigs || []).find((child) => child.type === "sendSignalError");
+			if (!errorChild) throw err;
+
+			const failure = toFailure(err, timeoutMs);
+			api.log("error", `CXone Send Signal: failed — status ${failure.status === null ? "N/A" : failure.status}, ${failure.message}`);
+			save(failure);
+			api.setNextNode(errorChild.id);
+		}
+	}
+});
+
+export const sendSignalError = createNodeDescriptor({
+	type: "sendSignalError",
+	parentType: "sendSignal",
+	defaultLabel: "Error",
+
+	appearance: {
+		color: "#e74c3c",
+		textColor: "white",
+		variant: "mini"
+	},
+
+	constraints: {
+		editable: false,
+		deletable: true,
+		collapsable: true,
+		creatable: true,
+		movable: false,
+		placement: {
+			predecessor: {
+				whitelist: []
+			}
 		}
 	}
 });
