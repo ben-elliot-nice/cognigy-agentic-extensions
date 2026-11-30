@@ -1,9 +1,9 @@
 import { createExtension } from "@cognigy/extension-tools";
 
 /* nodes */
-import { getToken, getTokenError } from "./nodes/getToken";
+import { getToken, getTokenSuccess, getTokenError } from "./nodes/getToken";
 import { getChunks } from "./nodes/getChunks";
-import { sendSignal, sendSignalError } from "./nodes/sendSignal";
+import { sendSignal, sendSignalSuccess, sendSignalError } from "./nodes/sendSignal";
 import { startScript } from "./nodes/startScript";
 import { cxoneRichRaw, cxoneRichRawDefault, cxoneRichRawNotCxone } from "./nodes/cxoneRichRaw";
 
@@ -19,7 +19,9 @@ export default createExtension({
 		cxoneRichRaw,
 		cxoneRichRawDefault,
 		cxoneRichRawNotCxone,
+		getTokenSuccess,
 		getTokenError,
+		sendSignalSuccess,
 		sendSignalError
 	],
 
